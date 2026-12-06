@@ -1,0 +1,12 @@
+{
+  "name": "screencraft-pro",
+  "version": "1.0.0",
+  "description": "ScreenCraft Pro — Perekam Layar, Webcam Bubble & Anotasi Live bergaya Screen Studio, 100% lokal di browser dengan TypeScript.",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc --watch"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.0"
+  }
+}

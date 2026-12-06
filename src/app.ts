@@ -1,0 +1,669 @@
+import { AnnotationManager } from "./annotations.js";
+import { StudioCompositor } from "./compositor.js";
+import { StudioRecorder } from "./recorder.js";
+import {
+  BACKGROUND_PRESETS,
+  type BackgroundPresetId,
+  type CompositorConfig,
+  type Point,
+  type QualityPreset,
+  type RecordedClip,
+  type RecordingState,
+  type ToolMode,
+  type WebcamShape,
+} from "./types.js";
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Element #${id} tidak ditemukan.`);
+  return el as T;
+}
+
+function formatDuration(totalSec: number): string {
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+document.addEventListener("DOMContentLoaded", () => {
+  // Core Canvas & Modules
+  const canvas = byId<HTMLCanvasElement>("studio-canvas");
+  const countdownOverlay = byId<HTMLDivElement>("countdown-overlay");
+  const countdownNumber = byId<HTMLSpanElement>("countdown-number");
+  const toastEl = byId<HTMLDivElement>("toast");
+
+  // Topbar controls
+  const recBadge = byId<HTMLDivElement>("rec-badge");
+  const recTimer = byId<HTMLSpanElement>("rec-timer");
+  const btnStartRec = byId<HTMLButtonElement>("btn-start-rec");
+  const btnPauseRec = byId<HTMLButtonElement>("btn-pause-rec");
+  const btnStopRec = byId<HTMLButtonElement>("btn-stop-rec");
+
+  // Source controls
+  const btnScreen = byId<HTMLButtonElement>("btn-screen");
+  const btnWebcam = byId<HTMLButtonElement>("btn-webcam");
+  const btnMic = byId<HTMLButtonElement>("btn-mic");
+  const chkSystemAudio = byId<HTMLInputElement>("chk-system-audio");
+  const micMeterFill = byId<HTMLDivElement>("mic-meter-fill");
+
+  // Studio controls
+  const bgGrid = byId<HTMLDivElement>("bg-grid");
+  const rngPadding = byId<HTMLInputElement>("rng-padding");
+  const valPadding = byId<HTMLSpanElement>("val-padding");
+  const rngRadius = byId<HTMLInputElement>("rng-radius");
+  const valRadius = byId<HTMLSpanElement>("val-radius");
+  const chkShadow = byId<HTMLInputElement>("chk-shadow");
+  const selQuality = byId<HTMLSelectElement>("sel-quality");
+  const selFps = byId<HTMLSelectElement>("sel-fps");
+  const chkCountdown = byId<HTMLInputElement>("chk-countdown");
+  const chkCredit = byId<HTMLInputElement>("chk-credit");
+
+  // Webcam controls
+  const rngCamSize = byId<HTMLInputElement>("rng-cam-size");
+  const valCamSize = byId<HTMLSpanElement>("val-cam-size");
+  const chkCamMirror = byId<HTMLInputElement>("chk-cam-mirror");
+  const chkCamBorder = byId<HTMLInputElement>("chk-cam-border");
+
+  // Annotation controls
+  const rngStrokeSize = byId<HTMLInputElement>("rng-stroke-size");
+  const btnUndo = byId<HTMLButtonElement>("btn-undo");
+  const btnClearDraw = byId<HTMLButtonElement>("btn-clear-draw");
+  const stageHint = byId<HTMLSpanElement>("stage-hint");
+
+  // Clips library
+  const clipsSection = byId<HTMLElement>("clips-section");
+  const clipsList = byId<HTMLDivElement>("clips-list");
+  const clipsCount = byId<HTMLSpanElement>("clips-count");
+  const btnClearAll = byId<HTMLButtonElement>("btn-clear-all");
+
+  // App state
+  const initialConfig: CompositorConfig = {
+    background: "aurora",
+    padding: 44,
+    cornerRadius: 20,
+    shadow: true,
+    webcamEnabled: false,
+    webcamShape: "circle",
+    webcamSize: 230,
+    webcamX: 0.88,
+    webcamY: 0.8,
+    webcamMirror: true,
+    webcamBorder: true,
+    showCredit: true,
+    creditText: "Dibuat oleh Andre Fratama",
+  };
+
+  const annotations = new AnnotationManager();
+  const compositor = new StudioCompositor(canvas, annotations, initialConfig);
+
+  let recordingState: RecordingState = "idle";
+  let currentTool: ToolMode = "move";
+  let currentColor = "#ef4444";
+  let currentStrokeSize = 6;
+  let isDraggingWebcam = false;
+  let isDrawing = false;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  let timerInterval: number | null = null;
+  let micMeterRaf: number | null = null;
+  let toastTimeout: number | null = null;
+  const clips: RecordedClip[] = [];
+
+  const showToast = (msg: string): void => {
+    toastEl.textContent = msg;
+    toastEl.classList.add("show");
+    if (toastTimeout !== null) window.clearTimeout(toastTimeout);
+    toastTimeout = window.setTimeout(() => {
+      toastEl.classList.remove("show");
+    }, 3000);
+  };
+
+  const updateRecordingUI = (): void => {
+    const isRec = recordingState === "recording";
+    const isPaused = recordingState === "paused";
+    const isActive = isRec || isPaused;
+
+    btnStartRec.classList.toggle("hidden", isActive);
+    btnStartRec.disabled = recordingState === "countdown";
+    btnPauseRec.classList.toggle("hidden", !isActive);
+    btnStopRec.classList.toggle("hidden", !isActive);
+
+    btnPauseRec.textContent = isPaused ? "▶️ Lanjut" : "⏸️ Jeda";
+    recBadge.classList.toggle("active", isRec);
+    recBadge.classList.toggle("paused", isPaused);
+
+    if (!isActive) {
+      recTimer.textContent = "00:00";
+    }
+  };
+
+  const recorder = new StudioRecorder({
+    onScreenEnded: () => {
+      compositor.setScreenVideo(null);
+      btnScreen.classList.remove("active");
+      btnScreen.textContent = "🖥️ Pilih Layar";
+      if (recordingState === "recording" || recordingState === "paused") {
+        recorder.stopRecording();
+      }
+      showToast("Berbagi layar dihentikan.");
+    },
+    onRecordingFinished: (clip) => {
+      compositor.setRecordingMode(false);
+      if (timerInterval !== null) {
+        window.clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      recordingState = "idle";
+      updateRecordingUI();
+      clips.unshift(clip);
+      renderClips();
+      clipsSection.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      showToast(`Rekaman selesai (${formatDuration(clip.durationSec)}, ${formatBytes(clip.sizeBytes)})!`);
+    },
+    onError: (msg) => {
+      compositor.setRecordingMode(false);
+      if (timerInterval !== null) {
+        window.clearInterval(timerInterval);
+        timerInterval = null;
+      }
+      showToast(msg);
+      recordingState = "idle";
+      updateRecordingUI();
+    },
+  });
+
+  compositor.start();
+
+  // Mic level meter animation loop
+  const updateMicMeter = (): void => {
+    const level = recorder.hasMicrophone() ? recorder.getMicLevel() : 0;
+    micMeterFill.style.width = `${Math.round(level * 100)}%`;
+    micMeterRaf = requestAnimationFrame(updateMicMeter);
+  };
+  micMeterRaf = requestAnimationFrame(updateMicMeter);
+
+  // Build Background Preset Swatches (safe DOM, no innerHTML)
+  const buildBgSwatches = (): void => {
+    BACKGROUND_PRESETS.forEach((preset) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "bg-swatch";
+      btn.dataset.bg = preset.id;
+      btn.title = preset.label;
+      btn.setAttribute("aria-label", `Latar ${preset.label}`);
+
+      if (preset.id === "none") {
+        btn.classList.add("bg-swatch-none");
+        btn.textContent = "Full";
+      } else {
+        const stopStr = preset.stops[2]
+          ? `${preset.stops[0]}, ${preset.stops[1]}, ${preset.stops[2]}`
+          : `${preset.stops[0]}, ${preset.stops[1]}`;
+        btn.style.background = `linear-gradient(${preset.angleDeg}deg, ${stopStr})`;
+      }
+
+      if (preset.id === initialConfig.background) {
+        btn.classList.add("active");
+      }
+
+      btn.addEventListener("click", () => {
+        compositor.updateConfig({ background: preset.id as BackgroundPresetId });
+        bgGrid.querySelectorAll(".bg-swatch").forEach((el) => el.classList.remove("active"));
+        btn.classList.add("active");
+      });
+
+      bgGrid.appendChild(btn);
+    });
+  };
+  buildBgSwatches();
+
+  // Source Buttons
+  btnScreen.addEventListener("click", async () => {
+    if (recorder.hasScreen()) {
+      recorder.stopScreenShare();
+      compositor.setScreenVideo(null);
+      btnScreen.classList.remove("active");
+      btnScreen.textContent = "🖥️ Pilih Layar";
+      showToast("Layar dimatikan.");
+      return;
+    }
+
+    try {
+      const video = await recorder.startScreenShare(chkSystemAudio.checked);
+      compositor.setScreenVideo(video);
+      btnScreen.classList.add("active");
+      btnScreen.textContent = "🖥️ Hentikan Layar";
+      showToast("Layar terhubung! Siap direkam.");
+    } catch {
+      showToast("Pemilihan layar dibatalkan.");
+    }
+  });
+
+  btnWebcam.addEventListener("click", async () => {
+    if (recorder.hasWebcam()) {
+      recorder.stopWebcam();
+      compositor.setWebcamVideo(null);
+      compositor.updateConfig({ webcamEnabled: false });
+      btnWebcam.classList.remove("active");
+      btnWebcam.textContent = "📷 Aktifkan Kamera";
+      showToast("Kamera dimatikan.");
+      return;
+    }
+
+    try {
+      const video = await recorder.startWebcam();
+      compositor.setWebcamVideo(video);
+      compositor.updateConfig({ webcamEnabled: true });
+      btnWebcam.classList.add("active");
+      btnWebcam.textContent = "📷 Matikan Kamera";
+      showToast("Webcam aktif — seret langsung di preview untuk geser posisi.");
+    } catch {
+      showToast("Izin kamera ditolak atau kamera tidak tersedia.");
+    }
+  });
+
+  btnMic.addEventListener("click", async () => {
+    if (recorder.hasMicrophone()) {
+      recorder.stopMicrophone();
+      btnMic.classList.remove("active");
+      btnMic.textContent = "🎙️ Aktifkan Mikrofon";
+      showToast("Mikrofon dimatikan.");
+      return;
+    }
+
+    try {
+      await recorder.startMicrophone();
+      btnMic.classList.add("active");
+      btnMic.textContent = "🎙️ Matikan Mikrofon";
+      showToast("Mikrofon aktif.");
+    } catch {
+      showToast("Izin mikrofon ditolak atau tidak tersedia.");
+    }
+  });
+
+  // Studio Style Controls
+  rngPadding.addEventListener("input", () => {
+    const val = Number(rngPadding.value);
+    valPadding.textContent = `${val}px`;
+    compositor.updateConfig({ padding: val });
+  });
+
+  rngRadius.addEventListener("input", () => {
+    const val = Number(rngRadius.value);
+    valRadius.textContent = `${val}px`;
+    compositor.updateConfig({ cornerRadius: val });
+  });
+
+  chkShadow.addEventListener("change", () => {
+    compositor.updateConfig({ shadow: chkShadow.checked });
+  });
+
+  chkCredit.addEventListener("change", () => {
+    compositor.updateConfig({ showCredit: chkCredit.checked });
+  });
+
+  selQuality.addEventListener("change", () => {
+    if (recordingState !== "idle") {
+      showToast("Ubah resolusi hanya saat tidak merekam.");
+      return;
+    }
+    compositor.setQuality(selQuality.value as QualityPreset);
+    showToast(`Resolusi diubah ke ${selQuality.value}.`);
+  });
+
+  // Webcam Style Controls
+  document.querySelectorAll<HTMLButtonElement>(".shape-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const shape = btn.dataset.shape as WebcamShape;
+      compositor.updateConfig({ webcamShape: shape });
+      document.querySelectorAll(".shape-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+    });
+  });
+
+  rngCamSize.addEventListener("input", () => {
+    const val = Number(rngCamSize.value);
+    valCamSize.textContent = `${val}px`;
+    compositor.updateConfig({ webcamSize: val });
+  });
+
+  chkCamMirror.addEventListener("change", () => {
+    compositor.updateConfig({ webcamMirror: chkCamMirror.checked });
+  });
+
+  chkCamBorder.addEventListener("change", () => {
+    compositor.updateConfig({ webcamBorder: chkCamBorder.checked });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".pos-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const x = Number(btn.dataset.x);
+      const y = Number(btn.dataset.y);
+      compositor.updateConfig({ webcamX: x, webcamY: y });
+    });
+  });
+
+  // Annotation Toolbar
+  const setTool = (tool: ToolMode): void => {
+    currentTool = tool;
+    document.querySelectorAll<HTMLButtonElement>(".tool-btn").forEach((b) => {
+      b.classList.toggle("active", b.dataset.tool === tool);
+    });
+    canvas.dataset.cursor = tool;
+    stageHint.textContent =
+      tool === "move"
+        ? "Mode Geser: seret gelembung webcam di kanvas untuk mengubah posisinya."
+        : "Mode Anotasi: klik & tarik langsung di kanvas untuk mencoret secara live.";
+  };
+
+  document.querySelectorAll<HTMLButtonElement>(".tool-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const tool = btn.dataset.tool as ToolMode;
+      setTool(tool);
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".color-dot").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const color = btn.dataset.color ?? "#ef4444";
+      currentColor = color;
+      document.querySelectorAll(".color-dot").forEach((d) => d.classList.remove("active"));
+      btn.classList.add("active");
+      if (currentTool === "move") {
+        setTool("pen");
+      }
+    });
+  });
+
+  rngStrokeSize.addEventListener("input", () => {
+    currentStrokeSize = Number(rngStrokeSize.value);
+  });
+
+  btnUndo.addEventListener("click", () => {
+    if (annotations.undo()) {
+      showToast("Coretan terakhir dibatalkan.");
+    }
+  });
+
+  btnClearDraw.addEventListener("click", () => {
+    if (annotations.count() > 0) {
+      annotations.clear();
+      showToast("Semua coretan dibersihkan.");
+    }
+  });
+
+  // Canvas Pointer Events (Webcam Drag & Live Annotations)
+  const getNormalizedPoint = (e: PointerEvent): Point => {
+    const rect = canvas.getBoundingClientRect();
+    const x = Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width));
+    const y = Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height));
+    return { x, y };
+  };
+
+  canvas.addEventListener("pointerdown", (e) => {
+    const pt = getNormalizedPoint(e);
+
+    if (currentTool === "move") {
+      const bounds = compositor.getWebcamBounds();
+      if (!bounds) return;
+
+      const px = pt.x * canvas.width;
+      const py = pt.y * canvas.height;
+      const hit =
+        px >= bounds.x &&
+        px <= bounds.x + bounds.w &&
+        py >= bounds.y &&
+        py <= bounds.y + bounds.h;
+
+      if (hit) {
+        isDraggingWebcam = true;
+        const cfg = compositor.getConfig();
+        dragOffsetX = cfg.webcamX - pt.x;
+        dragOffsetY = cfg.webcamY - pt.y;
+        canvas.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+
+    isDrawing = true;
+    annotations.startStroke(currentTool, currentColor, currentStrokeSize, pt);
+    canvas.setPointerCapture(e.pointerId);
+  });
+
+  canvas.addEventListener("pointermove", (e) => {
+    const pt = getNormalizedPoint(e);
+
+    if (isDraggingWebcam) {
+      compositor.updateConfig({
+        webcamX: Math.min(0.95, Math.max(0.05, pt.x + dragOffsetX)),
+        webcamY: Math.min(0.95, Math.max(0.05, pt.y + dragOffsetY)),
+      });
+      return;
+    }
+
+    if (isDrawing) {
+      annotations.addPoint(pt);
+    }
+  });
+
+  const endPointerInteraction = (): void => {
+    if (isDraggingWebcam) {
+      isDraggingWebcam = false;
+    }
+    if (isDrawing) {
+      annotations.endStroke();
+      isDrawing = false;
+    }
+  };
+
+  canvas.addEventListener("pointerup", endPointerInteraction);
+  canvas.addEventListener("pointercancel", endPointerInteraction);
+
+  // Countdown & Recording Flow
+  const runCountdown = (seconds: number): Promise<void> =>
+    new Promise((resolve) => {
+      let current = seconds;
+      countdownNumber.textContent = String(current);
+      countdownOverlay.classList.remove("hidden");
+
+      const tick = window.setInterval(() => {
+        current -= 1;
+        if (current <= 0) {
+          window.clearInterval(tick);
+          countdownOverlay.classList.add("hidden");
+          resolve();
+        } else {
+          countdownNumber.textContent = String(current);
+        }
+      }, 1000);
+    });
+
+  const beginRecordingNow = async (): Promise<void> => {
+    const fps = Number(selFps.value) || 30;
+    try {
+      compositor.setRecordingMode(true, fps);
+      await recorder.startRecording(canvas, fps);
+      recordingState = "recording";
+      updateRecordingUI();
+
+      timerInterval = window.setInterval(() => {
+        const secs = Math.floor(recorder.getElapsedMs() / 1000);
+        recTimer.textContent = formatDuration(secs);
+      }, 250);
+
+      showToast("Perekaman dimulai!");
+    } catch {
+      compositor.setRecordingMode(false);
+      recordingState = "idle";
+      updateRecordingUI();
+      showToast("Gagal memulai MediaRecorder di browser ini.");
+    }
+  };
+
+  btnStartRec.addEventListener("click", async () => {
+    if (recordingState !== "idle") return;
+
+    if (!recorder.hasScreen() && !recorder.hasWebcam()) {
+      showToast('Pilih "Layar" atau "Kamera" terlebih dahulu sebelum merekam.');
+      return;
+    }
+
+    if (chkCountdown.checked) {
+      recordingState = "countdown";
+      updateRecordingUI();
+      await runCountdown(3);
+    }
+
+    await beginRecordingNow();
+  });
+
+  btnPauseRec.addEventListener("click", () => {
+    if (recordingState === "recording") {
+      recorder.pauseRecording();
+      recordingState = "paused";
+      updateRecordingUI();
+      showToast("Rekaman dijeda.");
+    } else if (recordingState === "paused") {
+      recorder.resumeRecording();
+      recordingState = "recording";
+      updateRecordingUI();
+      showToast("Rekaman dilanjutkan.");
+    }
+  });
+
+  btnStopRec.addEventListener("click", () => {
+    if (recordingState === "recording" || recordingState === "paused") {
+      recorder.stopRecording();
+    }
+  });
+
+  // Render Recorded Clips (safe DOM, no innerHTML)
+  const renderClips = (): void => {
+    clipsList.replaceChildren();
+    clipsCount.textContent = String(clips.length);
+
+    if (clips.length === 0) {
+      const empty = document.createElement("p");
+      empty.className = "clips-empty";
+      empty.textContent =
+        "Belum ada rekaman. Hasil rekaman video akan muncul di sini dan tersimpan 100% lokal di memori browser Anda.";
+      clipsList.appendChild(empty);
+      return;
+    }
+
+    clips.forEach((clip) => {
+      const card = document.createElement("article");
+      card.className = "clip-card";
+
+      const video = document.createElement("video");
+      video.className = "clip-video";
+      video.src = clip.url;
+      video.controls = true;
+      video.playsInline = true;
+      video.preload = "metadata";
+      video.addEventListener("loadedmetadata", () => {
+        if (video.duration === Infinity || Number.isNaN(video.duration)) {
+          video.currentTime = 1e101;
+          video.addEventListener(
+            "timeupdate",
+            () => {
+              video.currentTime = 0;
+            },
+            { once: true }
+          );
+        }
+      });
+
+      const info = document.createElement("div");
+      info.className = "clip-info";
+
+      const title = document.createElement("h4");
+      title.className = "clip-name";
+      title.textContent = clip.name;
+
+      const meta = document.createElement("p");
+      meta.className = "clip-meta";
+      meta.textContent = `${clip.extension.toUpperCase()} · Durasi ${formatDuration(
+        clip.durationSec
+      )} · ${formatBytes(clip.sizeBytes)} · ${clip.createdAt}`;
+
+      const actions = document.createElement("div");
+      actions.className = "clip-actions";
+
+      const dlLink = document.createElement("a");
+      dlLink.className = "btn btn-primary btn-sm";
+      dlLink.href = clip.url;
+      dlLink.download = clip.name;
+      dlLink.textContent = "⬇️ Unduh Video";
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn btn-ghost btn-sm";
+      delBtn.textContent = "🗑️ Hapus";
+      delBtn.addEventListener("click", () => {
+        URL.revokeObjectURL(clip.url);
+        const idx = clips.findIndex((c) => c.id === clip.id);
+        if (idx >= 0) clips.splice(idx, 1);
+        renderClips();
+        showToast("Rekaman dihapus dari memori.");
+      });
+
+      actions.append(dlLink, delBtn);
+      info.append(title, meta, actions);
+      card.append(video, info);
+      clipsList.appendChild(card);
+    });
+  };
+  renderClips();
+
+  // Privacy Wipe Button
+  btnClearAll.addEventListener("click", () => {
+    compositor.setRecordingMode(false);
+    recorder.stopAllHardware();
+    compositor.setScreenVideo(null);
+    compositor.setWebcamVideo(null);
+    compositor.updateConfig({ webcamEnabled: false });
+    annotations.clear();
+
+    clips.forEach((c) => URL.revokeObjectURL(c.url));
+    clips.length = 0;
+    renderClips();
+
+    btnScreen.classList.remove("active");
+    btnScreen.textContent = "🖥️ Pilih Layar";
+    btnWebcam.classList.remove("active");
+    btnWebcam.textContent = "📷 Aktifkan Kamera";
+    btnMic.classList.remove("active");
+    btnMic.textContent = "🎙️ Aktifkan Mikrofon";
+    recordingState = "idle";
+    updateRecordingUI();
+    showToast("Semua perangkat dimatikan & memori rekaman dibersihkan.");
+  });
+
+  // Keyboard shortcuts (Ctrl+Z undo annotation)
+  window.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+      if (annotations.undo()) {
+        e.preventDefault();
+      }
+    }
+  });
+
+  // Strict Hardware & Memory Cleanup on Tab Close
+  const cleanupOnUnload = (): void => {
+    compositor.stop();
+    if (micMeterRaf !== null) cancelAnimationFrame(micMeterRaf);
+    if (timerInterval !== null) window.clearInterval(timerInterval);
+    recorder.stopAllHardware();
+    clips.forEach((c) => URL.revokeObjectURL(c.url));
+  };
+
+  window.addEventListener("pagehide", cleanupOnUnload);
+  window.addEventListener("beforeunload", cleanupOnUnload);
+});

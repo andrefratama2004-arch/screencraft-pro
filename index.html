@@ -1,0 +1,266 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta
+    http-equiv="Content-Security-Policy"
+    content="default-src 'self'; script-src 'self'; worker-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'self';"
+  />
+  <title>ScreenCraft Pro — Perekam Layar, Webcam &amp; Anotasi Live</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- TOPBAR -->
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+            <rect x="4" y="6" width="24" height="16" rx="3.5" stroke="currentColor" stroke-width="2.2" />
+            <circle cx="22" cy="18" r="4" fill="#ef4444" stroke="#f8fafc" stroke-width="1.5" />
+            <path d="M11 26h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" />
+          </svg>
+        </div>
+        <div>
+          <h1>ScreenCraft Pro</h1>
+          <p class="subtitle">Perekam Layar, Webcam Bubble &amp; Anotasi Live · 100% Lokal (CSP Strict)</p>
+        </div>
+      </div>
+
+      <div class="topbar-actions">
+        <div class="rec-badge" id="rec-badge" aria-live="polite">
+          <span class="rec-dot"></span>
+          <span id="rec-timer">00:00</span>
+        </div>
+
+        <button type="button" id="btn-start-rec" class="btn btn-record">
+          ⏺️ Mulai Rekam
+        </button>
+        <button type="button" id="btn-pause-rec" class="btn btn-secondary hidden">
+          ⏸️ Jeda
+        </button>
+        <button type="button" id="btn-stop-rec" class="btn btn-danger hidden">
+          ⏹️ Selesai
+        </button>
+      </div>
+    </header>
+
+    <!-- MAIN STUDIO WORKSPACE -->
+    <main class="studio-grid">
+      <!-- LEFT SIDEBAR -->
+      <aside class="sidebar">
+        <!-- 1. Sumber Input -->
+        <section class="panel">
+          <h2 class="panel-title">1. Sumber Input</h2>
+          <div class="source-stack">
+            <button type="button" id="btn-screen" class="btn btn-source">
+              🖥️ Pilih Layar
+            </button>
+            <button type="button" id="btn-webcam" class="btn btn-source">
+              📷 Aktifkan Kamera
+            </button>
+            <button type="button" id="btn-mic" class="btn btn-source">
+              🎙️ Aktifkan Mikrofon
+            </button>
+          </div>
+
+          <div class="mic-meter" aria-label="Level suara mikrofon">
+            <span class="mic-meter-label">Level Mic</span>
+            <div class="mic-meter-track">
+              <div class="mic-meter-fill" id="mic-meter-fill"></div>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-system-audio" checked />
+            <span>Sertakan Audio Sistem / Tab</span>
+          </label>
+        </section>
+
+        <!-- 2. Gaya Studio -->
+        <section class="panel">
+          <h2 class="panel-title">2. Latar &amp; Bingkai Studio</h2>
+          <div class="bg-grid" id="bg-grid" role="group" aria-label="Pilih latar belakang studio"></div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label for="rng-padding">Padding Latar</label>
+              <span id="val-padding" class="val-badge">44px</span>
+            </div>
+            <input type="range" id="rng-padding" min="0" max="90" value="44" />
+          </div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label for="rng-radius">Sudut Melengkung</label>
+              <span id="val-radius" class="val-badge">20px</span>
+            </div>
+            <input type="range" id="rng-radius" min="0" max="32" value="20" />
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-shadow" checked />
+            <span>Bayangan Studio 3D</span>
+          </label>
+
+          <div class="split-selects">
+            <div class="control-group">
+              <label for="sel-quality">Resolusi</label>
+              <select id="sel-quality" class="select-input">
+                <option value="1080p" selected>1080p HD</option>
+                <option value="720p">720p Ringan</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="sel-fps">Frame Rate</label>
+              <select id="sel-fps" class="select-input">
+                <option value="30" selected>30 FPS</option>
+                <option value="60">60 FPS</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-countdown" checked />
+            <span>Hitung Mundur 3-2-1</span>
+          </label>
+
+          <label class="toggle-row">
+            <input type="checkbox" id="chk-credit" checked />
+            <span>Tampilkan Credit di Video</span>
+          </label>
+        </section>
+
+        <!-- 3. Webcam Bubble -->
+        <section class="panel">
+          <h2 class="panel-title">3. Webcam Bubble</h2>
+          <div class="shape-group" role="group" aria-label="Bentuk webcam">
+            <button type="button" class="shape-btn active" data-shape="circle">Bulat</button>
+            <button type="button" class="shape-btn" data-shape="rounded">Kotak</button>
+            <button type="button" class="shape-btn" data-shape="rect">16:9</button>
+          </div>
+
+          <div class="control-group">
+            <div class="label-row">
+              <label for="rng-cam-size">Ukuran Kamera</label>
+              <span id="val-cam-size" class="val-badge">230px</span>
+            </div>
+            <input type="range" id="rng-cam-size" min="140" max="340" value="230" />
+          </div>
+
+          <div class="pos-grid" role="group" aria-label="Posisi cepat webcam">
+            <button type="button" class="pos-btn" data-x="0.12" data-y="0.20">↖ Kiri Atas</button>
+            <button type="button" class="pos-btn" data-x="0.88" data-y="0.20">↗ Kanan Atas</button>
+            <button type="button" class="pos-btn" data-x="0.12" data-y="0.80">↙ Kiri Bawah</button>
+            <button type="button" class="pos-btn" data-x="0.88" data-y="0.80">↘ Kanan Bawah</button>
+          </div>
+
+          <div class="toggle-pair">
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-cam-mirror" checked />
+              <span>Mirror</span>
+            </label>
+            <label class="toggle-row">
+              <input type="checkbox" id="chk-cam-border" checked />
+              <span>Bingkai</span>
+            </label>
+          </div>
+        </section>
+      </aside>
+
+      <!-- CENTER STAGE -->
+      <section class="stage-column">
+        <!-- Annotation Toolbar -->
+        <div class="toolbar">
+          <div class="tool-group" role="group" aria-label="Alat kanvas">
+            <button type="button" class="tool-btn active" data-tool="move" title="Geser posisi webcam">
+              ✋ Geser
+            </button>
+            <button type="button" class="tool-btn" data-tool="pen" title="Pena coret">
+              ✏️ Pena
+            </button>
+            <button type="button" class="tool-btn" data-tool="highlighter" title="Stabilo sorot">
+              🖍️ Stabilo
+            </button>
+            <button type="button" class="tool-btn" data-tool="arrow" title="Panah penunjuk">
+              ↗️ Panah
+            </button>
+            <button type="button" class="tool-btn" data-tool="rect" title="Kotak sorotan">
+              ▢ Kotak
+            </button>
+          </div>
+
+          <div class="tool-divider"></div>
+
+          <div class="color-group" role="group" aria-label="Warna coretan">
+            <button type="button" class="color-dot active c-red" data-color="#ef4444" aria-label="Merah"></button>
+            <button type="button" class="color-dot c-yellow" data-color="#facc15" aria-label="Kuning"></button>
+            <button type="button" class="color-dot c-cyan" data-color="#38bdf8" aria-label="Biru Muda"></button>
+            <button type="button" class="color-dot c-green" data-color="#4ade80" aria-label="Hijau"></button>
+            <button type="button" class="color-dot c-white" data-color="#f8fafc" aria-label="Putih"></button>
+          </div>
+
+          <input
+            type="range"
+            id="rng-stroke-size"
+            class="stroke-range"
+            min="3"
+            max="16"
+            value="6"
+            title="Ketebalan garis"
+            aria-label="Ketebalan garis"
+          />
+
+          <div class="tool-actions">
+            <button type="button" id="btn-undo" class="btn btn-ghost btn-sm" title="Undo (Ctrl+Z)">
+              ↩️ Undo
+            </button>
+            <button type="button" id="btn-clear-draw" class="btn btn-ghost btn-sm" title="Hapus semua coretan">
+              🗑️ Bersihkan
+            </button>
+          </div>
+        </div>
+
+        <!-- Live Preview Canvas -->
+        <div class="canvas-stage">
+          <canvas id="studio-canvas" width="1920" height="1080" data-cursor="move"></canvas>
+          <div class="countdown-overlay hidden" id="countdown-overlay" aria-live="assertive">
+            <span id="countdown-number">3</span>
+          </div>
+        </div>
+
+        <div class="stage-footer">
+          <span id="stage-hint">
+            Mode Geser: seret gelembung webcam di kanvas untuk mengubah posisinya.
+          </span>
+          <span class="privacy-pill">🔒 100% Lokal · Tanpa Upload Server</span>
+        </div>
+
+        <!-- Recorded Clips Section -->
+        <section class="panel clips-panel" id="clips-section">
+          <div class="clips-header">
+            <div class="clips-title-wrap">
+              <h2 class="panel-title">Hasil Rekaman Sesi Ini</h2>
+              <span class="count-pill" id="clips-count">0</span>
+            </div>
+            <button type="button" id="btn-clear-all" class="btn btn-ghost btn-sm">
+              🧹 Hapus Semua &amp; Matikan Kamera
+            </button>
+          </div>
+          <div class="clips-list" id="clips-list"></div>
+        </section>
+      </section>
+    </main>
+
+    <footer class="app-footer">
+      <span>Dibuat oleh <strong>Andre Fratama</strong></span>
+    </footer>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="./dist/app.js"></script>
+</body>
+</html>
