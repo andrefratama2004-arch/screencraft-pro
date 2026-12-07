@@ -22,6 +22,7 @@ function formatBytes(bytes) {
 }
 document.addEventListener("DOMContentLoaded", () => {
     // Core Canvas & Modules
+    const canvasStage = byId("canvas-stage");
     const canvas = byId("studio-canvas");
     const countdownOverlay = byId("countdown-overlay");
     const countdownNumber = byId("countdown-number");
@@ -34,7 +35,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const btnStopRec = byId("btn-stop-rec");
     // Source controls
     const btnScreen = byId("btn-screen");
+    const mobileScreenNote = byId("mobile-screen-note");
+    const btnSlide = byId("btn-slide");
+    const inpSlide = byId("inp-slide");
     const btnWebcam = byId("btn-webcam");
+    const btnFlipCam = byId("btn-flip-cam");
     const btnMic = byId("btn-mic");
     const chkSystemAudio = byId("chk-system-audio");
     const micMeterFill = byId("mic-meter-fill");
@@ -47,6 +52,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const chkShadow = byId("chk-shadow");
     const selQuality = byId("sel-quality");
     const selFps = byId("sel-fps");
+    const selAspect = byId("sel-aspect");
+    const selFormat = byId("sel-format");
     const chkCountdown = byId("chk-countdown");
     const chkCredit = byId("chk-credit");
     // Webcam controls
@@ -93,6 +100,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let timerInterval = null;
     let micMeterRaf = null;
     let toastTimeout = null;
+    let slideObjectUrl = null;
     const clips = [];
     const showToast = (msg) => {
         toastEl.textContent = msg;
@@ -153,6 +161,20 @@ document.addEventListener("DOMContentLoaded", () => {
         },
     });
     compositor.start();
+    const applyAspectUI = (aspect) => {
+        compositor.setAspect(aspect);
+        canvasStage.classList.toggle("portrait", aspect === "9:16");
+    };
+    // Detect mobile / unsupported screen share browsers cleanly
+    if (!recorder.isScreenShareSupported()) {
+        btnScreen.disabled = true;
+        btnScreen.textContent = "🖥️ Rekam Layar (Khusus PC/Laptop)";
+        mobileScreenNote.classList.remove("hidden");
+        if (window.innerWidth <= 768) {
+            selAspect.value = "9:16";
+            applyAspectUI("9:16");
+        }
+    }
     // Mic level meter animation loop
     const updateMicMeter = () => {
         const level = recorder.hasMicrophone() ? recorder.getMicLevel() : 0;
@@ -193,6 +215,10 @@ document.addEventListener("DOMContentLoaded", () => {
     buildBgSwatches();
     // Source Buttons
     btnScreen.addEventListener("click", async () => {
+        if (!recorder.isScreenShareSupported()) {
+            showToast("Browser HP tidak mendukung rekam layar. Gunakan Slide/Gambar atau Kamera.");
+            return;
+        }
         if (recorder.hasScreen()) {
             recorder.stopScreenShare();
             compositor.setScreenVideo(null);
@@ -212,6 +238,42 @@ document.addEventListener("DOMContentLoaded", () => {
             showToast("Pemilihan layar dibatalkan.");
         }
     });
+    btnSlide.addEventListener("click", () => {
+        if (compositor.hasSlideImage()) {
+            compositor.setSlideImage(null);
+            if (slideObjectUrl) {
+                URL.revokeObjectURL(slideObjectUrl);
+                slideObjectUrl = null;
+            }
+            inpSlide.value = "";
+            btnSlide.classList.remove("active");
+            btnSlide.textContent = "🖼️ Pilih Slide / Gambar";
+            showToast("Slide/gambar dilepas.");
+            return;
+        }
+        inpSlide.click();
+    });
+    inpSlide.addEventListener("change", () => {
+        const file = inpSlide.files?.[0];
+        if (!file)
+            return;
+        if (slideObjectUrl) {
+            URL.revokeObjectURL(slideObjectUrl);
+        }
+        const url = URL.createObjectURL(file);
+        slideObjectUrl = url;
+        const img = new Image();
+        img.onload = () => {
+            compositor.setSlideImage(img);
+            btnSlide.classList.add("active");
+            btnSlide.textContent = "🖼️ Hapus Slide / Gambar";
+            showToast("Slide dimuat! Bisa dicoret langsung & ditambah webcam bubble.");
+        };
+        img.onerror = () => {
+            showToast("Gagal memuat gambar.");
+        };
+        img.src = url;
+    });
     btnWebcam.addEventListener("click", async () => {
         if (recorder.hasWebcam()) {
             recorder.stopWebcam();
@@ -219,19 +281,42 @@ document.addEventListener("DOMContentLoaded", () => {
             compositor.updateConfig({ webcamEnabled: false });
             btnWebcam.classList.remove("active");
             btnWebcam.textContent = "📷 Aktifkan Kamera";
+            btnFlipCam.classList.add("hidden");
             showToast("Kamera dimatikan.");
             return;
         }
         try {
-            const video = await recorder.startWebcam();
+            const video = await recorder.startWebcam("user");
             compositor.setWebcamVideo(video);
-            compositor.updateConfig({ webcamEnabled: true });
+            compositor.updateConfig({ webcamEnabled: true, webcamMirror: chkCamMirror.checked });
             btnWebcam.classList.add("active");
             btnWebcam.textContent = "📷 Matikan Kamera";
-            showToast("Webcam aktif — seret langsung di preview untuk geser posisi.");
+            btnFlipCam.textContent = "🔄 Ganti Kamera (Belakang)";
+            btnFlipCam.classList.remove("hidden");
+            showToast(recorder.hasScreen() || compositor.hasSlideImage()
+                ? "Webcam bubble aktif — seret di preview untuk geser posisi."
+                : "Kamera Studio aktif! Siap direkam.");
         }
         catch {
             showToast("Izin kamera ditolak atau kamera tidak tersedia.");
+        }
+    });
+    btnFlipCam.addEventListener("click", async () => {
+        if (!recorder.hasWebcam())
+            return;
+        const nextFacing = recorder.getCameraFacing() === "user" ? "environment" : "user";
+        try {
+            const video = await recorder.startWebcam(nextFacing);
+            compositor.setWebcamVideo(video);
+            const shouldMirror = nextFacing === "user";
+            chkCamMirror.checked = shouldMirror;
+            compositor.updateConfig({ webcamMirror: shouldMirror });
+            btnFlipCam.textContent =
+                nextFacing === "user" ? "🔄 Ganti Kamera (Belakang)" : "🔄 Ganti Kamera (Depan)";
+            showToast(nextFacing === "user" ? "Beralih ke kamera depan." : "Beralih ke kamera belakang.");
+        }
+        catch {
+            showToast("Kamera belakang tidak tersedia di perangkat ini.");
         }
     });
     btnMic.addEventListener("click", async () => {
@@ -276,6 +361,15 @@ document.addEventListener("DOMContentLoaded", () => {
         }
         compositor.setQuality(selQuality.value);
         showToast(`Resolusi diubah ke ${selQuality.value}.`);
+    });
+    selAspect.addEventListener("change", () => {
+        if (recordingState !== "idle") {
+            showToast("Ubah rasio hanya saat tidak merekam.");
+            return;
+        }
+        const aspect = selAspect.value;
+        applyAspectUI(aspect);
+        showToast(`Rasio video diubah ke ${aspect}.`);
     });
     // Webcam Style Controls
     document.querySelectorAll(".shape-btn").forEach((btn) => {
@@ -422,9 +516,10 @@ document.addEventListener("DOMContentLoaded", () => {
     });
     const beginRecordingNow = async () => {
         const fps = Number(selFps.value) || 30;
+        const format = selFormat.value || "auto";
         try {
             compositor.setRecordingMode(true, fps);
-            await recorder.startRecording(canvas, fps);
+            await recorder.startRecording(canvas, fps, format);
             recordingState = "recording";
             updateRecordingUI();
             timerInterval = window.setInterval(() => {
@@ -443,8 +538,8 @@ document.addEventListener("DOMContentLoaded", () => {
     btnStartRec.addEventListener("click", async () => {
         if (recordingState !== "idle")
             return;
-        if (!recorder.hasScreen() && !recorder.hasWebcam()) {
-            showToast('Pilih "Layar" atau "Kamera" terlebih dahulu sebelum merekam.');
+        if (!recorder.hasScreen() && !recorder.hasWebcam() && !compositor.hasSlideImage()) {
+            showToast('Pilih "Layar", "Slide/Gambar", atau "Kamera" terlebih dahulu sebelum merekam.');
             return;
         }
         if (chkCountdown.checked) {
@@ -541,16 +636,27 @@ document.addEventListener("DOMContentLoaded", () => {
         compositor.setRecordingMode(false);
         recorder.stopAllHardware();
         compositor.setScreenVideo(null);
+        compositor.setSlideImage(null);
+        if (slideObjectUrl) {
+            URL.revokeObjectURL(slideObjectUrl);
+            slideObjectUrl = null;
+        }
+        inpSlide.value = "";
         compositor.setWebcamVideo(null);
         compositor.updateConfig({ webcamEnabled: false });
         annotations.clear();
         clips.forEach((c) => URL.revokeObjectURL(c.url));
         clips.length = 0;
         renderClips();
-        btnScreen.classList.remove("active");
-        btnScreen.textContent = "🖥️ Pilih Layar";
+        if (recorder.isScreenShareSupported()) {
+            btnScreen.classList.remove("active");
+            btnScreen.textContent = "🖥️ Pilih Layar";
+        }
+        btnSlide.classList.remove("active");
+        btnSlide.textContent = "🖼️ Pilih Slide / Gambar";
         btnWebcam.classList.remove("active");
         btnWebcam.textContent = "📷 Aktifkan Kamera";
+        btnFlipCam.classList.add("hidden");
         btnMic.classList.remove("active");
         btnMic.textContent = "🎙️ Aktifkan Mikrofon";
         recordingState = "idle";
@@ -573,6 +679,8 @@ document.addEventListener("DOMContentLoaded", () => {
         if (timerInterval !== null)
             window.clearInterval(timerInterval);
         recorder.stopAllHardware();
+        if (slideObjectUrl)
+            URL.revokeObjectURL(slideObjectUrl);
         clips.forEach((c) => URL.revokeObjectURL(c.url));
     };
     window.addEventListener("pagehide", cleanupOnUnload);

@@ -1,4 +1,4 @@
-import type { RecordedClip } from "./types.js";
+import type { CameraFacing, RecordedClip, VideoFormatPreset } from "./types.js";
 
 export interface RecorderCallbacks {
   onScreenEnded: () => void;
@@ -9,6 +9,9 @@ export interface RecorderCallbacks {
 export class StudioRecorder {
   private screenStream: MediaStream | null = null;
   private webcamStream: MediaStream | null = null;
+  private screenVideoEl: HTMLVideoElement | null = null;
+  private webcamVideoEl: HTMLVideoElement | null = null;
+  private mediaSink: HTMLDivElement | null = null;
   private micStream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
@@ -19,13 +22,30 @@ export class StudioRecorder {
   private startedAt = 0;
   private pausedAccumulatedMs = 0;
   private pauseStartedAt = 0;
+  private currentFacing: CameraFacing = "user";
   private readonly callbacks: RecorderCallbacks;
 
   constructor(callbacks: RecorderCallbacks) {
     this.callbacks = callbacks;
   }
 
+  public isScreenShareSupported(): boolean {
+    return (
+      typeof navigator !== "undefined" &&
+      Boolean(navigator.mediaDevices) &&
+      typeof navigator.mediaDevices.getDisplayMedia === "function"
+    );
+  }
+
+  public getCameraFacing(): CameraFacing {
+    return this.currentFacing;
+  }
+
   public async startScreenShare(includeSystemAudio: boolean): Promise<HTMLVideoElement> {
+    if (!this.isScreenShareSupported()) {
+      throw new Error("SCREEN_SHARE_UNSUPPORTED");
+    }
+
     this.stopScreenShare();
 
     const stream = await navigator.mediaDevices.getDisplayMedia({
@@ -45,11 +65,8 @@ export class StudioRecorder {
       });
     }
 
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    video.autoplay = true;
-    video.muted = true;
-    video.playsInline = true;
+    const video = this.createMountedVideo(stream);
+    this.screenVideoEl = video;
     await video.play();
     await this.waitForVideoReady(video);
     return video;
@@ -60,30 +77,33 @@ export class StudioRecorder {
       this.screenStream.getTracks().forEach((t) => t.stop());
       this.screenStream = null;
     }
+    if (this.screenVideoEl) {
+      this.screenVideoEl.srcObject = null;
+      this.screenVideoEl.remove();
+      this.screenVideoEl = null;
+    }
   }
 
   public hasScreen(): boolean {
     return this.screenStream !== null && this.screenStream.active;
   }
 
-  public async startWebcam(): Promise<HTMLVideoElement> {
+  public async startWebcam(facing: CameraFacing = this.currentFacing): Promise<HTMLVideoElement> {
     this.stopWebcam();
+    this.currentFacing = facing;
 
     const stream = await navigator.mediaDevices.getUserMedia({
       video: {
-        width: { ideal: 720 },
+        width: { ideal: 1280 },
         height: { ideal: 720 },
-        facingMode: "user",
+        facingMode: { ideal: facing },
       },
       audio: false,
     });
 
     this.webcamStream = stream;
-    const video = document.createElement("video");
-    video.srcObject = stream;
-    video.autoplay = true;
-    video.muted = true;
-    video.playsInline = true;
+    const video = this.createMountedVideo(stream);
+    this.webcamVideoEl = video;
     await video.play();
     await this.waitForVideoReady(video);
     return video;
@@ -93,6 +113,11 @@ export class StudioRecorder {
     if (this.webcamStream) {
       this.webcamStream.getTracks().forEach((t) => t.stop());
       this.webcamStream = null;
+    }
+    if (this.webcamVideoEl) {
+      this.webcamVideoEl.srcObject = null;
+      this.webcamVideoEl.remove();
+      this.webcamVideoEl = null;
     }
   }
 
@@ -140,7 +165,11 @@ export class StudioRecorder {
     return Math.min(1, avg / 95);
   }
 
-  public async startRecording(canvas: HTMLCanvasElement, fps: number): Promise<void> {
+  public async startRecording(
+    canvas: HTMLCanvasElement,
+    fps: number,
+    preferredFormat: VideoFormatPreset = "auto"
+  ): Promise<void> {
     this.cleanupActiveCaptureTracks();
 
     const canvasStream = canvas.captureStream(fps);
@@ -178,30 +207,27 @@ export class StudioRecorder {
     this.activeCaptureTracks = ownedTracks;
 
     const combinedStream = new MediaStream(mixedTracks);
-    const { mimeType } = this.pickBestMimeType(hasAudio);
+    const is1080p = Math.max(canvas.width, canvas.height) >= 1920;
+    const isHighFps = fps >= 50;
+    const videoBitsPerSecond = is1080p
+      ? isHighFps
+        ? 8_000_000
+        : 6_000_000
+      : isHighFps
+        ? 5_000_000
+        : 3_500_000;
+
+    const { recorder, chosenMime } = this.createBestRecorder(
+      combinedStream,
+      hasAudio,
+      preferredFormat,
+      videoBitsPerSecond
+    );
 
     this.chunks = [];
     this.startedAt = Date.now();
     this.pausedAccumulatedMs = 0;
     this.pauseStartedAt = 0;
-
-    const is1080p = canvas.height >= 1080;
-    const isHighFps = fps >= 50;
-    const videoBitsPerSecond = is1080p
-      ? isHighFps
-        ? 12_000_000
-        : 8_000_000
-      : isHighFps
-        ? 7_500_000
-        : 5_000_000;
-
-    const options: MediaRecorderOptions = {
-      videoBitsPerSecond,
-      ...(hasAudio ? { audioBitsPerSecond: 128_000 } : {}),
-      ...(mimeType ? { mimeType } : {}),
-    };
-
-    const recorder = new MediaRecorder(combinedStream, options);
     this.mediaRecorder = recorder;
 
     recorder.ondataavailable = (ev: BlobEvent) => {
@@ -217,7 +243,7 @@ export class StudioRecorder {
     };
 
     recorder.onstop = () => {
-      const finalMime = recorder.mimeType || mimeType || "video/webm";
+      const finalMime = recorder.mimeType || chosenMime || "video/webm";
       const finalExt = finalMime.toLowerCase().includes("mp4") ? "mp4" : "webm";
       const blob = new Blob(this.chunks, { type: finalMime });
       const url = URL.createObjectURL(blob);
@@ -247,7 +273,7 @@ export class StudioRecorder {
       this.callbacks.onRecordingFinished(clip);
     };
 
-    recorder.start(1000);
+    recorder.start(500);
   }
 
   public pauseRecording(): void {
@@ -296,6 +322,37 @@ export class StudioRecorder {
       void this.audioCtx.close();
       this.audioCtx = null;
     }
+    if (this.mediaSink) {
+      this.mediaSink.remove();
+      this.mediaSink = null;
+    }
+  }
+
+  private createMountedVideo(stream: MediaStream): HTMLVideoElement {
+    if (!this.mediaSink) {
+      const sink = document.createElement("div");
+      sink.setAttribute("aria-hidden", "true");
+      sink.style.position = "fixed";
+      sink.style.left = "-9999px";
+      sink.style.top = "-9999px";
+      sink.style.width = "2px";
+      sink.style.height = "2px";
+      sink.style.opacity = "0.001";
+      sink.style.pointerEvents = "none";
+      sink.style.overflow = "hidden";
+      document.body.appendChild(sink);
+      this.mediaSink = sink;
+    }
+
+    const video = document.createElement("video");
+    video.srcObject = stream;
+    video.autoplay = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute("playsinline", "");
+    video.setAttribute("muted", "");
+    this.mediaSink.appendChild(video);
+    return video;
   }
 
   private cleanupActiveCaptureTracks(): void {
@@ -320,7 +377,7 @@ export class StudioRecorder {
         window.clearTimeout(timer);
         resolve();
       };
-      const timer = window.setTimeout(done, 1200);
+      const timer = window.setTimeout(done, 1500);
       video.addEventListener("loadeddata", done, { once: true });
       video.addEventListener("canplay", done, { once: true });
     });
@@ -343,28 +400,43 @@ export class StudioRecorder {
     }
   }
 
-  private pickBestMimeType(hasAudio: boolean): { mimeType: string; extension: string } {
-    const candidates: Array<{ mimeType: string; extension: string }> = hasAudio
-      ? [
-          { mimeType: "video/mp4;codecs=avc1.42E01E,mp4a.40.2", extension: "mp4" },
-          { mimeType: "video/mp4", extension: "mp4" },
-          { mimeType: "video/webm;codecs=vp9,opus", extension: "webm" },
-          { mimeType: "video/webm;codecs=vp8,opus", extension: "webm" },
-          { mimeType: "video/webm", extension: "webm" },
-        ]
-      : [
-          { mimeType: "video/mp4;codecs=avc1.42E01E", extension: "mp4" },
-          { mimeType: "video/mp4", extension: "mp4" },
-          { mimeType: "video/webm;codecs=vp9", extension: "webm" },
-          { mimeType: "video/webm;codecs=vp8", extension: "webm" },
-          { mimeType: "video/webm", extension: "webm" },
-        ];
+  private createBestRecorder(
+    stream: MediaStream,
+    hasAudio: boolean,
+    preferredFormat: VideoFormatPreset,
+    videoBitsPerSecond: number
+  ): { recorder: MediaRecorder; chosenMime: string } {
+    const webmList = hasAudio
+      ? ["video/webm;codecs=vp8,opus", "video/webm;codecs=vp9,opus", "video/webm"]
+      : ["video/webm;codecs=vp8", "video/webm;codecs=vp9", "video/webm"];
 
-    for (const c of candidates) {
-      if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(c.mimeType)) {
-        return c;
+    const mp4List = hasAudio
+      ? ["video/mp4;codecs=avc1.64002A,mp4a.40.2", "video/mp4;codecs=avc1,mp4a.40.2", "video/mp4"]
+      : ["video/mp4;codecs=avc1.64002A", "video/mp4;codecs=avc1", "video/mp4"];
+
+    const candidates =
+      preferredFormat === "mp4"
+        ? [...mp4List, ...webmList]
+        : preferredFormat === "webm"
+          ? [...webmList, ...mp4List]
+          : [...webmList, ...mp4List];
+
+    for (const mimeType of candidates) {
+      if (typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(mimeType)) {
+        try {
+          const recorder = new MediaRecorder(stream, {
+            mimeType,
+            videoBitsPerSecond,
+            ...(hasAudio ? { audioBitsPerSecond: 128_000 } : {}),
+          });
+          return { recorder, chosenMime: mimeType };
+        } catch {
+          // Try next supported codec if this one rejects stream/resolution
+        }
       }
     }
-    return { mimeType: "", extension: "webm" };
+
+    const fallbackRecorder = new MediaRecorder(stream);
+    return { recorder: fallbackRecorder, chosenMime: fallbackRecorder.mimeType || "video/webm" };
   }
 }

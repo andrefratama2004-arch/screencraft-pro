@@ -3,6 +3,7 @@ import { StudioCompositor } from "./compositor.js";
 import { StudioRecorder } from "./recorder.js";
 import {
   BACKGROUND_PRESETS,
+  type AspectPreset,
   type BackgroundPresetId,
   type CompositorConfig,
   type Point,
@@ -10,6 +11,7 @@ import {
   type RecordedClip,
   type RecordingState,
   type ToolMode,
+  type VideoFormatPreset,
   type WebcamShape,
 } from "./types.js";
 
@@ -33,6 +35,7 @@ function formatBytes(bytes: number): string {
 
 document.addEventListener("DOMContentLoaded", () => {
   // Core Canvas & Modules
+  const canvasStage = byId<HTMLDivElement>("canvas-stage");
   const canvas = byId<HTMLCanvasElement>("studio-canvas");
   const countdownOverlay = byId<HTMLDivElement>("countdown-overlay");
   const countdownNumber = byId<HTMLSpanElement>("countdown-number");
@@ -47,7 +50,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Source controls
   const btnScreen = byId<HTMLButtonElement>("btn-screen");
+  const mobileScreenNote = byId<HTMLDivElement>("mobile-screen-note");
+  const btnSlide = byId<HTMLButtonElement>("btn-slide");
+  const inpSlide = byId<HTMLInputElement>("inp-slide");
   const btnWebcam = byId<HTMLButtonElement>("btn-webcam");
+  const btnFlipCam = byId<HTMLButtonElement>("btn-flip-cam");
   const btnMic = byId<HTMLButtonElement>("btn-mic");
   const chkSystemAudio = byId<HTMLInputElement>("chk-system-audio");
   const micMeterFill = byId<HTMLDivElement>("mic-meter-fill");
@@ -61,6 +68,8 @@ document.addEventListener("DOMContentLoaded", () => {
   const chkShadow = byId<HTMLInputElement>("chk-shadow");
   const selQuality = byId<HTMLSelectElement>("sel-quality");
   const selFps = byId<HTMLSelectElement>("sel-fps");
+  const selAspect = byId<HTMLSelectElement>("sel-aspect");
+  const selFormat = byId<HTMLSelectElement>("sel-format");
   const chkCountdown = byId<HTMLInputElement>("chk-countdown");
   const chkCredit = byId<HTMLInputElement>("chk-credit");
 
@@ -113,6 +122,7 @@ document.addEventListener("DOMContentLoaded", () => {
   let timerInterval: number | null = null;
   let micMeterRaf: number | null = null;
   let toastTimeout: number | null = null;
+  let slideObjectUrl: string | null = null;
   const clips: RecordedClip[] = [];
 
   const showToast = (msg: string): void => {
@@ -180,6 +190,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
   compositor.start();
 
+  const applyAspectUI = (aspect: AspectPreset): void => {
+    compositor.setAspect(aspect);
+    canvasStage.classList.toggle("portrait", aspect === "9:16");
+  };
+
+  // Detect mobile / unsupported screen share browsers cleanly
+  if (!recorder.isScreenShareSupported()) {
+    btnScreen.disabled = true;
+    btnScreen.textContent = "🖥️ Rekam Layar (Khusus PC/Laptop)";
+    mobileScreenNote.classList.remove("hidden");
+    if (window.innerWidth <= 768) {
+      selAspect.value = "9:16";
+      applyAspectUI("9:16");
+    }
+  }
+
   // Mic level meter animation loop
   const updateMicMeter = (): void => {
     const level = recorder.hasMicrophone() ? recorder.getMicLevel() : 0;
@@ -225,6 +251,11 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Source Buttons
   btnScreen.addEventListener("click", async () => {
+    if (!recorder.isScreenShareSupported()) {
+      showToast("Browser HP tidak mendukung rekam layar. Gunakan Slide/Gambar atau Kamera.");
+      return;
+    }
+
     if (recorder.hasScreen()) {
       recorder.stopScreenShare();
       compositor.setScreenVideo(null);
@@ -245,6 +276,43 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  btnSlide.addEventListener("click", () => {
+    if (compositor.hasSlideImage()) {
+      compositor.setSlideImage(null);
+      if (slideObjectUrl) {
+        URL.revokeObjectURL(slideObjectUrl);
+        slideObjectUrl = null;
+      }
+      inpSlide.value = "";
+      btnSlide.classList.remove("active");
+      btnSlide.textContent = "🖼️ Pilih Slide / Gambar";
+      showToast("Slide/gambar dilepas.");
+      return;
+    }
+    inpSlide.click();
+  });
+
+  inpSlide.addEventListener("change", () => {
+    const file = inpSlide.files?.[0];
+    if (!file) return;
+    if (slideObjectUrl) {
+      URL.revokeObjectURL(slideObjectUrl);
+    }
+    const url = URL.createObjectURL(file);
+    slideObjectUrl = url;
+    const img = new Image();
+    img.onload = () => {
+      compositor.setSlideImage(img);
+      btnSlide.classList.add("active");
+      btnSlide.textContent = "🖼️ Hapus Slide / Gambar";
+      showToast("Slide dimuat! Bisa dicoret langsung & ditambah webcam bubble.");
+    };
+    img.onerror = () => {
+      showToast("Gagal memuat gambar.");
+    };
+    img.src = url;
+  });
+
   btnWebcam.addEventListener("click", async () => {
     if (recorder.hasWebcam()) {
       recorder.stopWebcam();
@@ -252,19 +320,43 @@ document.addEventListener("DOMContentLoaded", () => {
       compositor.updateConfig({ webcamEnabled: false });
       btnWebcam.classList.remove("active");
       btnWebcam.textContent = "📷 Aktifkan Kamera";
+      btnFlipCam.classList.add("hidden");
       showToast("Kamera dimatikan.");
       return;
     }
 
     try {
-      const video = await recorder.startWebcam();
+      const video = await recorder.startWebcam("user");
       compositor.setWebcamVideo(video);
-      compositor.updateConfig({ webcamEnabled: true });
+      compositor.updateConfig({ webcamEnabled: true, webcamMirror: chkCamMirror.checked });
       btnWebcam.classList.add("active");
       btnWebcam.textContent = "📷 Matikan Kamera";
-      showToast("Webcam aktif — seret langsung di preview untuk geser posisi.");
+      btnFlipCam.textContent = "🔄 Ganti Kamera (Belakang)";
+      btnFlipCam.classList.remove("hidden");
+      showToast(
+        recorder.hasScreen() || compositor.hasSlideImage()
+          ? "Webcam bubble aktif — seret di preview untuk geser posisi."
+          : "Kamera Studio aktif! Siap direkam."
+      );
     } catch {
       showToast("Izin kamera ditolak atau kamera tidak tersedia.");
+    }
+  });
+
+  btnFlipCam.addEventListener("click", async () => {
+    if (!recorder.hasWebcam()) return;
+    const nextFacing = recorder.getCameraFacing() === "user" ? "environment" : "user";
+    try {
+      const video = await recorder.startWebcam(nextFacing);
+      compositor.setWebcamVideo(video);
+      const shouldMirror = nextFacing === "user";
+      chkCamMirror.checked = shouldMirror;
+      compositor.updateConfig({ webcamMirror: shouldMirror });
+      btnFlipCam.textContent =
+        nextFacing === "user" ? "🔄 Ganti Kamera (Belakang)" : "🔄 Ganti Kamera (Depan)";
+      showToast(nextFacing === "user" ? "Beralih ke kamera depan." : "Beralih ke kamera belakang.");
+    } catch {
+      showToast("Kamera belakang tidak tersedia di perangkat ini.");
     }
   });
 
@@ -315,6 +407,16 @@ document.addEventListener("DOMContentLoaded", () => {
     }
     compositor.setQuality(selQuality.value as QualityPreset);
     showToast(`Resolusi diubah ke ${selQuality.value}.`);
+  });
+
+  selAspect.addEventListener("change", () => {
+    if (recordingState !== "idle") {
+      showToast("Ubah rasio hanya saat tidak merekam.");
+      return;
+    }
+    const aspect = selAspect.value as AspectPreset;
+    applyAspectUI(aspect);
+    showToast(`Rasio video diubah ke ${aspect}.`);
   });
 
   // Webcam Style Controls
@@ -486,9 +588,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const beginRecordingNow = async (): Promise<void> => {
     const fps = Number(selFps.value) || 30;
+    const format = (selFormat.value as VideoFormatPreset) || "auto";
     try {
       compositor.setRecordingMode(true, fps);
-      await recorder.startRecording(canvas, fps);
+      await recorder.startRecording(canvas, fps, format);
       recordingState = "recording";
       updateRecordingUI();
 
@@ -509,8 +612,8 @@ document.addEventListener("DOMContentLoaded", () => {
   btnStartRec.addEventListener("click", async () => {
     if (recordingState !== "idle") return;
 
-    if (!recorder.hasScreen() && !recorder.hasWebcam()) {
-      showToast('Pilih "Layar" atau "Kamera" terlebih dahulu sebelum merekam.');
+    if (!recorder.hasScreen() && !recorder.hasWebcam() && !compositor.hasSlideImage()) {
+      showToast('Pilih "Layar", "Slide/Gambar", atau "Kamera" terlebih dahulu sebelum merekam.');
       return;
     }
 
@@ -627,6 +730,12 @@ document.addEventListener("DOMContentLoaded", () => {
     compositor.setRecordingMode(false);
     recorder.stopAllHardware();
     compositor.setScreenVideo(null);
+    compositor.setSlideImage(null);
+    if (slideObjectUrl) {
+      URL.revokeObjectURL(slideObjectUrl);
+      slideObjectUrl = null;
+    }
+    inpSlide.value = "";
     compositor.setWebcamVideo(null);
     compositor.updateConfig({ webcamEnabled: false });
     annotations.clear();
@@ -635,10 +744,15 @@ document.addEventListener("DOMContentLoaded", () => {
     clips.length = 0;
     renderClips();
 
-    btnScreen.classList.remove("active");
-    btnScreen.textContent = "🖥️ Pilih Layar";
+    if (recorder.isScreenShareSupported()) {
+      btnScreen.classList.remove("active");
+      btnScreen.textContent = "🖥️ Pilih Layar";
+    }
+    btnSlide.classList.remove("active");
+    btnSlide.textContent = "🖼️ Pilih Slide / Gambar";
     btnWebcam.classList.remove("active");
     btnWebcam.textContent = "📷 Aktifkan Kamera";
+    btnFlipCam.classList.add("hidden");
     btnMic.classList.remove("active");
     btnMic.textContent = "🎙️ Aktifkan Mikrofon";
     recordingState = "idle";
@@ -661,6 +775,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (micMeterRaf !== null) cancelAnimationFrame(micMeterRaf);
     if (timerInterval !== null) window.clearInterval(timerInterval);
     recorder.stopAllHardware();
+    if (slideObjectUrl) URL.revokeObjectURL(slideObjectUrl);
     clips.forEach((c) => URL.revokeObjectURL(c.url));
   };
 

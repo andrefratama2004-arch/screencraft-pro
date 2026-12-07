@@ -58,8 +58,18 @@
             <button type="button" id="btn-screen" class="btn btn-source">
               🖥️ Pilih Layar
             </button>
+            <div id="mobile-screen-note" class="mobile-note hidden">
+              📱 Browser HP belum mendukung rekam layar langsung dari web. Gunakan <strong>Slide/Gambar</strong> atau <strong>Kamera Studio</strong> di bawah, atau buka di Laptop/PC untuk rekam layar.
+            </div>
+            <button type="button" id="btn-slide" class="btn btn-source">
+              🖼️ Pilih Slide / Gambar
+            </button>
+            <input type="file" id="inp-slide" accept="image/*" class="hidden" />
             <button type="button" id="btn-webcam" class="btn btn-source">
               📷 Aktifkan Kamera
+            </button>
+            <button type="button" id="btn-flip-cam" class="btn btn-ghost btn-sm hidden">
+              🔄 Ganti Kamera (Belakang)
             </button>
             <button type="button" id="btn-mic" class="btn btn-source">
               🎙️ Aktifkan Mikrofon
@@ -118,6 +128,24 @@
               <select id="sel-fps" class="select-input">
                 <option value="30" selected>30 FPS</option>
                 <option value="60">60 FPS</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="split-selects">
+            <div class="control-group">
+              <label for="sel-aspect">Rasio Video</label>
+              <select id="sel-aspect" class="select-input">
+                <option value="16:9" selected>16:9 Landscape</option>
+                <option value="9:16">9:16 Portrait (HP)</option>
+              </select>
+            </div>
+            <div class="control-group">
+              <label for="sel-format">Format Video</label>
+              <select id="sel-format" class="select-input">
+                <option value="auto" selected>Otomatis (Lancar)</option>
+                <option value="mp4">MP4 (H.264)</option>
+                <option value="webm">WebM (VP8/VP9)</option>
               </select>
             </div>
           </div>
@@ -224,7 +252,7 @@
         </div>
 
         <!-- Live Preview Canvas -->
-        <div class="canvas-stage">
+        <div class="canvas-stage" id="canvas-stage">
           <canvas id="studio-canvas" width="1920" height="1080" data-cursor="move"></canvas>
           <div class="countdown-overlay hidden" id="countdown-overlay" aria-live="assertive">
             <span id="countdown-number">3</span>

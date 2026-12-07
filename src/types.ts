@@ -32,6 +32,12 @@ export type ToolMode = "move" | "pen" | "highlighter" | "arrow" | "rect";
 
 export type QualityPreset = "1080p" | "720p";
 
+export type AspectPreset = "16:9" | "9:16";
+
+export type VideoFormatPreset = "auto" | "mp4" | "webm";
+
+export type CameraFacing = "user" | "environment";
+
 export interface Point {
   x: number; // normalized 0..1 relative to canvas width
   y: number; // normalized 0..1 relative to canvas height

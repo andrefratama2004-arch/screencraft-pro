@@ -1,8 +1,13 @@
-import { BACKGROUND_PRESETS } from "./types.js";
+import { BACKGROUND_PRESETS, } from "./types.js";
 export class StudioCompositor {
     constructor(canvas, annotations, initialConfig) {
         this.screenVideo = null;
+        this.slideImage = null;
         this.webcamVideo = null;
+        this.quality = "1080p";
+        this.aspect = "16:9";
+        this.bgCacheCanvas = null;
+        this.bgCacheKey = "";
         this.rafId = null;
         this.worker = null;
         this.fallbackIntervalId = null;
@@ -17,17 +22,31 @@ export class StudioCompositor {
         this.ctx = context;
         this.annotations = annotations;
         this.config = { ...initialConfig };
-        this.setQuality("1080p");
+        this.setOutputFormat("1080p", "16:9");
     }
-    setQuality(preset) {
-        if (preset === "720p") {
-            this.canvas.width = 1280;
-            this.canvas.height = 720;
+    setOutputFormat(quality, aspect) {
+        this.quality = quality;
+        this.aspect = aspect;
+        const shortSide = quality === "720p" ? 720 : 1080;
+        const longSide = quality === "720p" ? 1280 : 1920;
+        if (aspect === "9:16") {
+            this.canvas.width = shortSide;
+            this.canvas.height = longSide;
         }
         else {
-            this.canvas.width = 1920;
-            this.canvas.height = 1080;
+            this.canvas.width = longSide;
+            this.canvas.height = shortSide;
         }
+        this.bgCacheKey = "";
+    }
+    setQuality(preset) {
+        this.setOutputFormat(preset, this.aspect);
+    }
+    setAspect(aspect) {
+        this.setOutputFormat(this.quality, aspect);
+    }
+    getAspect() {
+        return this.aspect;
     }
     updateConfig(partial) {
         this.config = { ...this.config, ...partial };
@@ -38,19 +57,35 @@ export class StudioCompositor {
     setScreenVideo(video) {
         this.screenVideo = video;
     }
+    setSlideImage(img) {
+        this.slideImage = img;
+    }
+    hasSlideImage() {
+        return this.slideImage !== null && this.slideImage.complete && this.slideImage.naturalWidth > 0;
+    }
     setWebcamVideo(video) {
         this.webcamVideo = video;
     }
     getCanvas() {
         return this.canvas;
     }
+    hasMainStageSource() {
+        const hasScreen = this.screenVideo !== null &&
+            this.screenVideo.readyState >= 2 &&
+            this.screenVideo.videoWidth > 0;
+        return hasScreen || this.hasSlideImage();
+    }
     getWebcamBounds() {
+        // Only show draggable bubble when a screen or slide is on the main stage.
+        // When webcam is the sole source, it fills the main studio stage directly.
+        if (!this.hasMainStageSource())
+            return null;
         if (!this.config.webcamEnabled || !this.webcamVideo || this.webcamVideo.readyState < 2) {
             return null;
         }
         const cw = this.canvas.width;
         const ch = this.canvas.height;
-        const scale = ch / 1080;
+        const scale = Math.min(cw, ch) / 1080;
         const baseSize = this.config.webcamSize * scale;
         const w = this.config.webcamShape === "rect" ? baseSize * 1.45 : baseSize;
         const h = baseSize;
@@ -77,8 +112,6 @@ export class StudioCompositor {
         if (!this.isRunning)
             return;
         if (active) {
-            // Switch to Web Worker clock so frames keep rendering at full FPS
-            // even when the user switches to another tab or app window.
             this.stopRafLoop();
             this.startBackgroundTicker(this.targetFps);
             this.renderFrame();
@@ -154,12 +187,12 @@ export class StudioCompositor {
         const ctx = this.ctx;
         const cw = this.canvas.width;
         const ch = this.canvas.height;
-        const scale = ch / 1080;
+        const scale = Math.min(cw, ch) / 1080;
         ctx.imageSmoothingEnabled = true;
         ctx.imageSmoothingQuality = "high";
-        // 1. Draw Studio Background
-        this.drawBackground(ctx, cw, ch);
-        // 2. Draw Screen Capture or Placeholder
+        // 1. Draw cached Studio Background
+        this.drawBackgroundCached(ctx, cw, ch);
+        // 2. Main Stage Frame bounds
         const pad = this.config.background === "none" ? 0 : this.config.padding * scale;
         const radius = this.config.background === "none" ? 0 : this.config.cornerRadius * scale;
         const frameX = pad;
@@ -169,46 +202,133 @@ export class StudioCompositor {
         const hasScreen = this.screenVideo !== null &&
             this.screenVideo.readyState >= 2 &&
             this.screenVideo.videoWidth > 0;
+        const hasSlide = this.hasSlideImage();
+        const hasWebcam = this.config.webcamEnabled &&
+            this.webcamVideo !== null &&
+            this.webcamVideo.readyState >= 2 &&
+            this.webcamVideo.videoWidth > 0;
         if (hasScreen && this.screenVideo) {
-            const vw = this.screenVideo.videoWidth;
-            const vh = this.screenVideo.videoHeight;
-            const fit = this.fitRect(vw, vh, frameW, frameH);
-            const dx = frameX + (frameW - fit.w) / 2;
-            const dy = frameY + (frameH - fit.h) / 2;
-            ctx.save();
-            if (this.config.shadow && pad > 0) {
-                ctx.shadowColor = "rgba(2, 6, 23, 0.62)";
-                ctx.shadowBlur = 46 * scale;
-                ctx.shadowOffsetY = 18 * scale;
-                this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
-                ctx.fillStyle = "#020617";
-                ctx.fill();
-                ctx.shadowColor = "transparent";
-            }
-            this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
-            ctx.clip();
-            ctx.drawImage(this.screenVideo, dx, dy, fit.w, fit.h);
-            ctx.restore();
-            if (pad > 0 && radius > 0) {
-                ctx.save();
-                this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
-                ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
-                ctx.lineWidth = Math.max(1.5, 2 * scale);
-                ctx.stroke();
-                ctx.restore();
-            }
+            this.drawContainedMedia(ctx, this.screenVideo, this.screenVideo.videoWidth, this.screenVideo.videoHeight, frameX, frameY, frameW, frameH, radius, pad, scale, false);
+        }
+        else if (hasSlide && this.slideImage) {
+            this.drawContainedMedia(ctx, this.slideImage, this.slideImage.naturalWidth, this.slideImage.naturalHeight, frameX, frameY, frameW, frameH, radius, pad, scale, false);
+        }
+        else if (hasWebcam && this.webcamVideo) {
+            // Smart Full-Stage Camera Mode (ideal for HP / Webcam-only recording)
+            this.drawCoveredMedia(ctx, this.webcamVideo, this.webcamVideo.videoWidth, this.webcamVideo.videoHeight, frameX, frameY, frameW, frameH, radius, pad, scale, this.config.webcamMirror);
         }
         else if (!this.isRecordingMode) {
             this.drawPlaceholder(ctx, frameX, frameY, frameW, frameH, radius, scale);
         }
-        // 3. Draw Live Annotations Layer (above screen, below webcam bubble)
+        // 3. Draw Live Annotations Layer (above main stage, below webcam bubble)
         this.annotations.render(ctx, cw, ch);
-        // 4. Draw Webcam Bubble Overlay
-        this.drawWebcam(ctx, scale);
+        // 4. Draw Webcam Bubble Overlay (only when screen or slide is active)
+        if (hasScreen || hasSlide) {
+            this.drawWebcamBubble(ctx, scale);
+        }
         // 5. Draw Bottom Credit Watermark
         this.drawCreditWatermark(ctx, cw, ch, scale);
     }
-    drawBackground(ctx, cw, ch) {
+    drawContainedMedia(ctx, source, srcW, srcH, frameX, frameY, frameW, frameH, radius, pad, scale, mirror) {
+        const fit = this.fitRect(srcW, srcH, frameW, frameH);
+        const dx = frameX + (frameW - fit.w) / 2;
+        const dy = frameY + (frameH - fit.h) / 2;
+        ctx.save();
+        if (this.config.shadow && pad > 0) {
+            ctx.shadowColor = "rgba(2, 6, 23, 0.52)";
+            ctx.shadowBlur = 22 * scale;
+            ctx.shadowOffsetY = 12 * scale;
+            this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
+            ctx.fillStyle = "#020617";
+            ctx.fill();
+            ctx.shadowColor = "transparent";
+        }
+        this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
+        ctx.clip();
+        if (mirror) {
+            ctx.translate(dx + fit.w, dy);
+            ctx.scale(-1, 1);
+            ctx.drawImage(source, 0, 0, fit.w, fit.h);
+        }
+        else {
+            ctx.drawImage(source, dx, dy, fit.w, fit.h);
+        }
+        ctx.restore();
+        if (pad > 0 && radius > 0) {
+            ctx.save();
+            this.roundedRectPath(ctx, dx, dy, fit.w, fit.h, radius);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.16)";
+            ctx.lineWidth = Math.max(1.5, 2 * scale);
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+    drawCoveredMedia(ctx, source, srcW, srcH, dx, dy, dw, dh, radius, pad, scale, mirror) {
+        ctx.save();
+        if (this.config.shadow && pad > 0) {
+            ctx.shadowColor = "rgba(2, 6, 23, 0.52)";
+            ctx.shadowBlur = 22 * scale;
+            ctx.shadowOffsetY = 12 * scale;
+            this.roundedRectPath(ctx, dx, dy, dw, dh, radius);
+            ctx.fillStyle = "#020617";
+            ctx.fill();
+            ctx.shadowColor = "transparent";
+        }
+        this.roundedRectPath(ctx, dx, dy, dw, dh, radius);
+        ctx.clip();
+        const targetAspect = dw / dh;
+        const srcAspect = srcW / srcH;
+        let sx = 0;
+        let sy = 0;
+        let sw = srcW;
+        let sh = srcH;
+        if (srcAspect > targetAspect) {
+            sw = srcH * targetAspect;
+            sx = (srcW - sw) / 2;
+        }
+        else {
+            sh = srcW / targetAspect;
+            sy = (srcH - sh) / 2;
+        }
+        if (mirror) {
+            ctx.translate(dx + dw, dy);
+            ctx.scale(-1, 1);
+            ctx.drawImage(source, sx, sy, sw, sh, 0, 0, dw, dh);
+        }
+        else {
+            ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dw, dh);
+        }
+        ctx.restore();
+        if (pad > 0 && radius > 0) {
+            ctx.save();
+            this.roundedRectPath(ctx, dx, dy, dw, dh, radius);
+            ctx.strokeStyle = "rgba(255, 255, 255, 0.18)";
+            ctx.lineWidth = Math.max(1.5, 2 * scale);
+            ctx.stroke();
+            ctx.restore();
+        }
+    }
+    drawBackgroundCached(ctx, cw, ch) {
+        const key = `${this.config.background}:${cw}x${ch}`;
+        if (this.bgCacheCanvas && this.bgCacheKey === key) {
+            ctx.drawImage(this.bgCacheCanvas, 0, 0);
+            return;
+        }
+        if (!this.bgCacheCanvas) {
+            this.bgCacheCanvas = document.createElement("canvas");
+        }
+        this.bgCacheCanvas.width = cw;
+        this.bgCacheCanvas.height = ch;
+        const bctx = this.bgCacheCanvas.getContext("2d", { alpha: false });
+        if (!bctx) {
+            this.drawBackgroundDirect(ctx, cw, ch);
+            return;
+        }
+        this.drawBackgroundDirect(bctx, cw, ch);
+        this.bgCacheKey = key;
+        ctx.drawImage(this.bgCacheCanvas, 0, 0);
+    }
+    drawBackgroundDirect(ctx, cw, ch) {
         const preset = BACKGROUND_PRESETS.find((p) => p.id === this.config.background) ?? BACKGROUND_PRESETS[0];
         if (preset.id === "none") {
             ctx.fillStyle = "#020617";
@@ -231,8 +351,7 @@ export class StudioCompositor {
         }
         ctx.fillStyle = grad;
         ctx.fillRect(0, 0, cw, ch);
-        // Subtle radial light bloom for studio depth
-        const glow = ctx.createRadialGradient(cw * 0.22, ch * 0.18, 0, cw * 0.22, ch * 0.18, cw * 0.65);
+        const glow = ctx.createRadialGradient(cw * 0.22, ch * 0.18, 0, cw * 0.22, ch * 0.18, Math.max(cw, ch) * 0.65);
         glow.addColorStop(0, "rgba(255, 255, 255, 0.14)");
         glow.addColorStop(1, "rgba(255, 255, 255, 0)");
         ctx.fillStyle = glow;
@@ -248,7 +367,6 @@ export class StudioCompositor {
         ctx.stroke();
         const cx = x + w / 2;
         const cy = y + h / 2;
-        // Subtle monitor icon
         const iconW = 110 * scale;
         const iconH = 74 * scale;
         ctx.strokeStyle = "rgba(129, 140, 248, 0.85)";
@@ -260,15 +378,15 @@ export class StudioCompositor {
         ctx.lineTo(cx + 26 * scale, cy - 8 * scale);
         ctx.stroke();
         ctx.fillStyle = "#f8fafc";
-        ctx.font = `700 ${Math.round(36 * scale)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.font = `700 ${Math.round(34 * scale)}px "Segoe UI", system-ui, sans-serif`;
         ctx.textAlign = "center";
-        ctx.fillText("Siap Merekam Layar Anda", cx, cy + 44 * scale);
+        ctx.fillText("Siap Merekam Studio Anda", cx, cy + 44 * scale);
         ctx.fillStyle = "#94a3b8";
-        ctx.font = `500 ${Math.round(22 * scale)}px "Segoe UI", system-ui, sans-serif`;
-        ctx.fillText('Klik "Pilih Layar" di kiri untuk menampilkan jendela, tab, atau seluruh monitor.', cx, cy + 84 * scale);
+        ctx.font = `500 ${Math.round(20 * scale)}px "Segoe UI", system-ui, sans-serif`;
+        ctx.fillText('Pilih "Layar" (PC), "Slide/Gambar", atau "Kamera" untuk mulai.', cx, cy + 82 * scale);
         ctx.restore();
     }
-    drawWebcam(ctx, scale) {
+    drawWebcamBubble(ctx, scale) {
         const bounds = this.getWebcamBounds();
         if (!bounds || !this.webcamVideo)
             return;
@@ -283,18 +401,15 @@ export class StudioCompositor {
                 ? 28 * scale
                 : 12 * scale;
         ctx.save();
-        // Shadow behind bubble
-        ctx.shadowColor = "rgba(2, 6, 23, 0.65)";
-        ctx.shadowBlur = 32 * scale;
-        ctx.shadowOffsetY = 12 * scale;
+        ctx.shadowColor = "rgba(2, 6, 23, 0.55)";
+        ctx.shadowBlur = 18 * scale;
+        ctx.shadowOffsetY = 8 * scale;
         this.roundedRectPath(ctx, x, y, w, h, rad);
         ctx.fillStyle = "#0f172a";
         ctx.fill();
         ctx.shadowColor = "transparent";
-        // Clip to bubble shape
         this.roundedRectPath(ctx, x, y, w, h, rad);
         ctx.clip();
-        // Object-fit: cover calculation
         const targetAspect = w / h;
         const srcAspect = vw / vh;
         let sx = 0;
@@ -346,17 +461,13 @@ export class StudioCompositor {
         const bottomMargin = Math.round(14 * scale);
         const pillY = ch - pillH - bottomMargin;
         const pillRadius = pillH / 2;
-        ctx.shadowColor = "rgba(2, 6, 23, 0.55)";
-        ctx.shadowBlur = 14 * scale;
-        ctx.shadowOffsetY = 4 * scale;
         this.roundedRectPath(ctx, pillX, pillY, pillW, pillH, pillRadius);
-        ctx.fillStyle = "rgba(15, 23, 42, 0.72)";
+        ctx.fillStyle = "rgba(15, 23, 42, 0.76)";
         ctx.fill();
-        ctx.shadowColor = "transparent";
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+        ctx.strokeStyle = "rgba(255, 255, 255, 0.24)";
         ctx.lineWidth = Math.max(1, 1.5 * scale);
         ctx.stroke();
-        ctx.fillStyle = "rgba(248, 250, 252, 0.94)";
+        ctx.fillStyle = "rgba(248, 250, 252, 0.96)";
         ctx.fillText(text, cw / 2, pillY + pillH / 2 + 0.5 * scale);
         ctx.restore();
     }

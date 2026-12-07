@@ -267,6 +267,20 @@ body {
   color: #a7f3d0;
 }
 
+.mobile-note {
+  font-size: 0.75rem;
+  line-height: 1.45;
+  color: #fde68a;
+  background: rgba(180, 83, 9, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 9px;
+  padding: 8px 10px;
+}
+
+.mobile-note strong {
+  color: #fef3c7;
+}
+
 /* MIC METER */
 .mic-meter {
   display: flex;
@@ -532,6 +546,14 @@ input[type="range"] {
   border: 1px solid var(--border-strong);
   background: #020617;
   box-shadow: 0 20px 45px rgba(0, 0, 0, 0.45);
+}
+
+.canvas-stage.portrait {
+  aspect-ratio: 9 / 16;
+  width: auto;
+  max-width: 100%;
+  max-height: 74vh;
+  margin: 0 auto;
 }
 
 #studio-canvas {
